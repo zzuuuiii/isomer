@@ -71,6 +71,7 @@ struct MakeSmallerIntent: AppIntent {
                 case .video: "vid.compress"
                 case .audio: "aud.compress"
                 case .pdf: "pdf.compress"
+                case .folder: "mix.compress"   // photos, videos, songs and PDFs inside
                 default: nil
                 }
             }

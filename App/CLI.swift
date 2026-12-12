@@ -15,13 +15,15 @@ enum CLI {
       isomer unpack <archives>
       isomer pdf <split|rotate-right|rotate-left|text|lock|unlock|pages> <PDFs>
       isomer video <1080|720|480|mute> <videos>
+      isomer image <pixels|strip> <images>  longest side at most that many pixels, or without location and camera data
 
     Options:
       --out <folder>     save the results there instead
       --pages <list>     for "pdf pages", e.g. 1-3,5,8-
       --json             one JSON object: {"outputs": [...], "notes": [...], "error": ...}
-                         (for "formats": a list with one entry per file)
+                         (for "formats": a list with one entry per file; on wrong use always the object)
       --version          the Isomer version
+    Formats are written like file extensions (jpg, jpeg and .JPG are the same).
     Folders work too: their files of the matching kind are converted into a new folder next to them.
     Messages and new file names follow the system language.
       ISOMER_PASSWORD    environment variable with the password for "pdf lock" and "pdf unlock"
@@ -92,13 +94,23 @@ enum CLI {
             out = URL(fileURLWithPath: (o as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
         }
         pages = take("--pages")
+        // "--" ends the options: everything after it is a file, even if it starts with "-"
+        var rest: [String] = []
+        if let i = args.firstIndex(of: "--") { rest = Array(args[(i + 1)...]); args.removeSubrange(i...) }
+        if let bad = args.dropFirst().first(where: { $0.hasPrefix("-") && $0.count > 1 }) {
+            report(json: json, error: "Unknown option \(bad). See: isomer --help"); return 2
+        }
+        args += rest
         guard let verb = args.first, !["-h", "--help", "help"].contains(verb) else { print(usage); return args.isEmpty ? 2 : 0 }
         args.removeFirst()
 
         do {
             if verb == "formats" { return try formats(files(args), json: json) }
             let (jobs, skipped) = try plan(verb, &args, pages: pages)
-            if let out { try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true) }
+            if let out {
+                var dir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: out.path, isDirectory: &dir), !dir.boolValue { throw Usage(text: "--out must be a folder") }
+                try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true) }
             return run(jobs, out: out, json: json, skipped: skipped)
         } catch let u as Usage {
             report(json: json, error: u.text)
@@ -112,6 +124,8 @@ enum CLI {
     static func files(_ paths: [String]) throws -> [URL] {
         if paths.isEmpty { throw Usage(text: "No files given. See: isomer --help") }
         return try paths.map {
+            // an empty argument (e.g. an unset variable) would otherwise mean the current folder
+            guard !$0.trimmingCharacters(in: .whitespaces).isEmpty else { throw Usage(text: "Empty file name given.") }
             let u = URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL
             guard FileManager.default.fileExists(atPath: u.path) else { throw Usage(text: "Not found: \($0)") }
             return u
@@ -127,13 +141,17 @@ enum CLI {
             args.removeFirst()
             return w
         }
-        func grouped(_ urls: [URL], _ action: (FileKind, String) -> String?) throws -> [(String, [URL])] {
+        func grouped(_ urls: [URL], _ action: (FileKind, String) -> String?, format: String? = nil) throws -> [(String, [URL])] {
             var groups: [(String, [URL])] = []
             for u in urls {
                 // a folder: the converter takes the files inside that fit; here the kind most of them have decides
                 let kind = Kinds.kind(u) == .folder ? folderKind(u) { action($0, "") != nil } : Kinds.kind(u)
                 guard let a = action(kind, Kinds.norm(u)) else {
-                    throw Usage(text: "\(u.lastPathComponent) (\(kindName(Kinds.kind(u)))) can’t do that. See what it can: isomer formats \"\(u.lastPathComponent)\"")
+                    let possible = targets(kind, Kinds.norm(u)).filter { $0 != Kinds.norm(u) }
+                    if let format, !possible.isEmpty {
+                        throw Usage(text: "\(u.lastPathComponent) (\(kindName(kind))) can’t become \(format). Possible: \(possible.joined(separator: ", "))")
+                    }
+                    throw Usage(text: "\(u.lastPathComponent) (\(kindName(kind))) can’t do that. See what it can: isomer formats \"\(u.lastPathComponent)\"")
                 }
                 if let i = groups.firstIndex(where: { $0.0 == a }) { groups[i].1.append(u) } else { groups.append((a, [u])) }
             }
@@ -148,14 +166,17 @@ enum CLI {
             let urls = try files(args)
             // already in the format: left out, as in Shortcuts
             let todo = urls.filter { Kinds.norm($0) != t }
-            if todo.isEmpty { throw Usage(text: "The files are already \(t.uppercased()).") }
             let skipped = urls.filter { Kinds.norm($0) == t }.map { "\($0.lastPathComponent) is already \(t.uppercased())." }
-            return (try grouped(todo) { k, e in convertAction(k, e, t) }, skipped)
+            return (try grouped(todo, { k, e in convertAction(k, e, t) }, format: given), skipped)
         case "smaller":
             let urls = try files(args)
-            return (try grouped(urls) { k, _ in
+            // folders: photos, videos, songs and PDFs inside, each made smaller its own way
+            let folders = urls.filter(Kinds.isFolder)
+            var jobs = try grouped(urls.filter { !Kinds.isFolder($0) }) { k, _ in
                 switch k { case .image: "img.compress"; case .video: "vid.compress"; case .audio: "aud.compress"; case .pdf: "pdf.compress"; default: nil }
-            }, [])
+            }
+            if !folders.isEmpty { jobs.append(("mix.compress", folders)) }
+            return (jobs, [])
         case "merge":
             let urls = try files(args)
             let kinds = Set(urls.map { Kinds.kind($0) })
@@ -191,6 +212,14 @@ enum CLI {
             let op = try word(["1080", "720", "480", "mute"])
             let urls = try files(args)
             return (try grouped(urls) { k, _ in k == .video ? "vid.\(op)" : nil }, [])
+        case "image":
+            guard let w = args.first?.lowercased(), w == "strip" || (Int(w) ?? 0) > 0 else {
+                throw Usage(text: "image: expected a pixel size like 1920, or strip. See: isomer --help")
+            }
+            args.removeFirst()
+            let urls = try files(args)
+            let action = w == "strip" ? "img.custom:fmt=same;size=;strip=1" : "img.custom:fmt=same;size=max\(w)"
+            return (try grouped(urls) { k, e in k == .image && !Kinds.readOnly.contains(e) ? action : nil }, [])
         default:
             throw Usage(text: "Unknown command “\(verb)”. See: isomer --help")
         }
@@ -214,6 +243,7 @@ enum CLI {
             if [.image, .pdf, .document, .sheet, .slides].contains(k) { actions.append("merge") }
             if k == .pdf { actions += ["pdf split", "pdf rotate-right", "pdf rotate-left", "pdf text", "pdf pages", "pdf lock", "pdf unlock"] }
             if k == .video { actions += ["video 1080", "video 720", "video 480", "video mute"] }
+            if k == .image, !Kinds.readOnly.contains(e) { actions += ["image 1920", "image 1280", "image 640", "image strip"] }
             if k == .archive { actions.append("unpack") }
             actions.append("pack")
             list.append(["file": u.path, "kind": kindName(k), "convert": targets(k, e).filter { $0 != e }, "actions": actions])

@@ -444,7 +444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         else if a.hasPrefix("arc.pack:") { kind = .pack }
         else if a == "arc.unpack" { kind = .unpack }
         else if ["pdf.split", "pdf.halves"].contains(a) || a.hasPrefix("pdf.pick") { kind = .split }
-        else if a.hasPrefix("pdf.compress") { kind = .shrink }
+        else if a.hasPrefix("pdf.compress") || a.hasSuffix(".compress") { kind = .shrink }
         else if a == "pdf.lock" { kind = .protect }
         else if a == "pdf.unlock" { kind = .unlock }
         else if a.contains("custom:") {

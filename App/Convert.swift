@@ -92,7 +92,7 @@ final class Converter {
         case "doc": [.document]
         case "app": [.sheet, .slides]
         case "arc": [.archive]
-        case "mix": [.image, .video, .pdf, .document, .sheet, .slides]
+        case "mix": op == "compress" ? [.image, .video, .audio, .pdf] : [.image, .video, .pdf, .document, .sheet, .slides]
         default: [.image, .pdf]
         }
         var files: [(file: URL, folder: URL?)] = []
@@ -144,6 +144,7 @@ final class Converter {
 
         var problems: [(file: String, reason: String)] = []
         var notes: [String] = []
+        var small: [String] = []   // "already well compressed", one line for many
         for (i, (file, folder)) in files.enumerated() {
             if cancelled { return }
             let base = Double(i) / Double(files.count)
@@ -182,12 +183,16 @@ final class Converter {
                 }
                 notes += salvaged
             } catch let n as Note {
-                notes.append(n.text)
+                if n.text.hasPrefix(alreadySmall(file)) { small.append(n.text) } else { notes.append(n.text) }
             } catch {
                 if cancelled { return }
                 problems.append((file.lastPathComponent, Self.readable(error)))
             }
         }
+        notes += small.count > 3 ? [L("\(small.count) Dateien sind schon gut komprimiert.", "\(small.count) files are already well compressed.")] : small
+        // the same note for every GIF only once
+        var seen = Set<String>()
+        notes = notes.filter { seen.insert($0).inserted }
         if !problems.isEmpty { throw Fail((Self.grouped(problems) + notes).joined(separator: "\n")) }
         if !notes.isEmpty { throw Note(notes.joined(separator: "\n")) }
     }
@@ -266,7 +271,8 @@ final class Converter {
     }
 
     func baseName(_ url: URL, _ suffix: String? = nil) -> String {
-        let b = Kinds.stem(url)
+        // a folder "Fotos.2024" keeps its whole name
+        let b = Kinds.isFolder(url) ? url.lastPathComponent : Kinds.stem(url)
         return suffix.map { "\(b) (\($0))" } ?? b
     }
 
@@ -600,7 +606,8 @@ final class Converter {
                 } else if op == "webp" {
                     let img = try oriented(s)
                     try writeWebP(img, to: out, quality: nil, lossless: ["png", "gif", "bmp", "tiff"].contains(ext))
-                } else if op == "jpg", try hasAlpha(oriented(s, maxPixel: 64)) {
+                } else if try op == "avif" || op == "jpg" && hasAlpha(oriented(s, maxPixel: 64)) {
+                    // AVIF: Image I/O drops the rotation of the source, so the pixels are turned instead
                     try write(try oriented(s), to: out, ext: op, quality: nil, props: carriedProperties(s))
                 } else {
                     // Straight from the source: rotation and metadata are preserved
@@ -832,7 +839,7 @@ final class Converter {
     }
 
     /// Files of different kinds, each by its own kind:
-    /// compat = photos to JPEG and videos to MP4, pdf = everything to PDF
+    /// compat = photos to JPEG and videos to MP4, pdf = everything to PDF, compress = each made smaller its own way
     func mixed(_ op: String, _ file: URL) throws {
         let ext = Kinds.norm(file)
         switch (op, Kinds.kind(file)) {
@@ -847,6 +854,10 @@ final class Converter {
         case ("pdf", .document): try document("pdf", file)
         case ("pdf", .sheet), ("pdf", .slides): try office("pdf", file)
         case ("pdf", .pdf): return
+        case ("compress", .image): try image("compress", file)
+        case ("compress", .video): try video("compress", file)
+        case ("compress", .audio): try audio("compress", file)
+        case ("compress", .pdf): try pdf("compress", file)
         default: return   // e.g. a PDF in a folder of photos: stays as it is
         }
     }
@@ -1416,7 +1427,8 @@ final class Converter {
         if target == "m4r" {
             // iPhone ringtone: at most 40 seconds, fades out at the end
             let cut = min(40, p.duration > 0 ? p.duration : 40)
-            return ["-t", "40", "-af", "aresample=async=1,afade=t=out:st=\(max(0, cut - 2)):d=2", "-c:a", "aac_at", "-b:a", "256k", "-f", "ipod"]
+            let fade = min(2, cut / 4)   // short sounds keep most of their volume
+            return ["-t", "40", "-af", "aresample=async=1,afade=t=out:st=\(max(0, cut - fade)):d=\(fade)", "-c:a", "aac_at", "-b:a", "256k", "-f", "ipod"]
         }
         let codec = encoder(target, p)
         return codec.isEmpty ? [] : codec + fill

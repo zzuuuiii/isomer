@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 final class ConvertDialog: NSObject, NSWindowDelegate {
     /// media = videos and audio mixed (everything becomes audio), merge = images and PDFs mixed,
     /// pack = folders with nothing to convert inside (only packing)
-    /// photosVideos = photos and videos together (made playable everywhere),
+    /// photosVideos = photos, videos, audio and PDFs together (made playable everywhere, or smaller),
     /// pack = folders with nothing to convert inside, and selections of different kinds (only packing)
     enum Mode: String { case image, video, audio, media, pdf, document, merge, sheet, slides, archive, pack, photosVideos }
 
@@ -59,7 +59,8 @@ final class ConvertDialog: NSObject, NSWindowDelegate {
             // pages of all kinds become one PDF: pictures, PDFs, Word, spreadsheets, presentations
             if kinds.isSubset(of: [.image, .pdf, .document, .sheet, .slides]) { return .merge }
             if kinds.isSubset(of: [.video, .audio]) { return .media }
-            if kinds == [.image, .video] { return .photosVideos }
+            // anything else that can be made smaller: photos with videos, songs or PDFs
+            if kinds.isSubset(of: [.image, .video, .audio, .pdf]) { return .photosVideos }
             return nil
         }
         switch kinds.first {
@@ -93,10 +94,11 @@ final class ConvertDialog: NSObject, NSWindowDelegate {
             if let top = counts.max(by: { $0.value < $1.value }), top.value * 10 >= all.count * 8, let tm = Self.mode(for: [top.key]) {
                 m = tm
                 inside = known.filter { kind($0) == top.key }
-            } else if let p = counts[.image], let v = counts[.video], (p + v) * 10 >= all.count * 8 {
-                // camera roll exports: photos and videos
+            } else if (counts[.image, default: 0] + counts[.video, default: 0] + counts[.audio, default: 0]) * 10 >= all.count * 8 {
+                // camera roll exports: photos and videos, maybe voice memos
                 m = .photosVideos
-                inside = known.filter { [.image, .video].contains(kind($0)) }
+                // PDFs in it are made smaller too, so they count as part of the job
+                inside = known.filter { [.image, .video, .audio, .pdf].contains(kind($0)) }
             }
             var m2 = m ?? .pack
             // spreadsheets or presentations without Numbers or Keynote: only packing
@@ -113,8 +115,6 @@ final class ConvertDialog: NSObject, NSWindowDelegate {
                 m = nil
                 missing = L("Umwandeln braucht \(app.name), kostenlos im App Store", "Converting needs \(app.name), free on the App Store")
             }
-            // photos and videos that are JPEG and MP4 already: nothing to convert, only packing
-            if m == .photosVideos, urls.allSatisfy({ ["jpg", "mp4"].contains(Kinds.norm($0)) }) { m = nil }
             mode = m ?? .pack
             contents = m == nil ? [] : files
         }
@@ -199,8 +199,9 @@ final class ConvertDialog: NSObject, NSWindowDelegate {
 
         case .media:
             // Videos and audio together: everything becomes audio in the chosen format
-            let list = [("#", L("Nur Ton", "Audio only"))] + Self.audioTargets
+            let list = [("compress", L("Verkleinern", "Make smaller")), ("-", ""), ("#", L("Nur Ton", "Audio only"))] + Self.audioTargets
             main = popup(list, fallback: "mp3")
+            smallerHint()
             _ = row("Format:", main)
 
         case .pdf:
@@ -252,13 +253,29 @@ final class ConvertDialog: NSObject, NSWindowDelegate {
             _ = row("Format:", main)
 
         case .merge:
-            main = popup([("merge", L("Zu einer PDF zusammenfügen", "Merge into one PDF")), ("each", L("Je eine PDF", "One PDF Each"))], fallback: "merge")
+            var list = [("merge", L("Zu einer PDF zusammenfügen", "Merge into one PDF")), ("each", L("Je eine PDF", "One PDF Each"))]
+            // only pictures and PDFs: those can also each be made smaller
+            if contents.allSatisfy({ [.image, .pdf].contains(Kinds.kind($0)) }) { list += [("-", ""), ("compress", L("Verkleinern", "Make smaller"))] }
+            main = popup(list, fallback: "merge")
             _ = row(L("Aktion:", "Action:"), main)
 
         case .photosVideos:
-            main = popup([("compat", L("JPEG und MP4", "JPEG and MP4"))], remember: false)
-            _ = row("Format:", main)
-            main.toolTip = L("Fotos werden JPEG, Videos MP4: lässt sich überall öffnen", "Photos become JPEG, videos MP4: opens everywhere")
+            // "JPEG and MP4" only when a photo or video isn't in a format that opens everywhere already
+            let needsCompat = contents.contains { u in
+                switch Kinds.kind(u) {
+                case .image: !["jpg", "png", "gif"].contains(Kinds.norm(u))
+                case .video: Kinds.norm(u) != "mp4"
+                default: false
+                }
+            }
+            var list = [("compress", L("Verkleinern", "Make smaller"))]
+            if needsCompat { list.insert(("compat", L("JPEG und MP4", "JPEG and MP4")), at: 0) }
+            // with songs among them, "JPEG and MP4" would leave most files untouched
+            let songs = contents.contains { Kinds.kind($0) == .audio }
+            main = popup(list, fallback: needsCompat && !songs ? "compat" : "compress")
+            _ = row(L("Aktion:", "Action:"), main)
+            smallerHint()
+            if needsCompat { main.itemArray.first?.toolTip = L("Fotos werden JPEG, Videos MP4: lässt sich überall öffnen", "Photos become JPEG, videos MP4: opens everywhere") }
         }
         // everything can also be packed as it is (a single archive only converts, packing it again makes no sense)
         if mode != .pack, hasFolder || files.count > 1 || mode != .archive, let menu = main.menu {
@@ -425,6 +442,14 @@ final class ConvertDialog: NSObject, NSWindowDelegate {
         p.target = self
         p.action = #selector(changed)
         return p
+    }
+
+    /// "Make smaller" turns lossless audio into M4A: said on the menu item
+    private func smallerHint() {
+        let lossless = contents.contains { Kinds.kind($0) == .audio && !["mp3", "opus", "ogg", "m4a", "aac", "m4b"].contains(Kinds.norm($0)) }
+        guard lossless else { return }
+        main.itemArray.first { $0.representedObject as? String == "compress" }?.toolTip =
+            L("WAV, FLAC und andere verlustfreie Audiodateien werden dabei M4A", "WAV, FLAC and other lossless audio become M4A")
     }
 
     // MARK: State
@@ -713,7 +738,7 @@ final class ConvertDialog: NSObject, NSWindowDelegate {
         case .video:
             return "vid.custom:fmt=\(m);size=\(id(size))" + flags([("small", !id(size).isEmpty), ("mute", on(mute))])
         case .audio, .media:
-            return "aud.custom:fmt=\(m)"
+            return m == "compress" ? "mix.compress" : "aud.custom:fmt=\(m)"
         case .pdf:
             if m == "merge" { return "any.merge" }
             if m == "pick" { return "pdf.pick:" + (pages?.stringValue ?? "") }
@@ -726,8 +751,9 @@ final class ConvertDialog: NSObject, NSWindowDelegate {
             // Word, spreadsheets and presentations are turned into PDF pages first
             let docs = contents.contains { [.document, .sheet, .slides].contains(Kinds.kind($0)) }
             if m == "each" { return "mix.pdf" }
+            if m == "compress" { return "mix.compress" }
             return docs ? "mix.mergepdf" : "any.merge"
-        case .photosVideos: return "mix.compat"
+        case .photosVideos: return "mix.\(m)"
         }
     }
 
@@ -791,7 +817,7 @@ final class ConvertDialog: NSObject, NSWindowDelegate {
     private func commit() {
         guard !answered else { return }
         answered = true
-        if Settings.rememberChoice, mode != .photosVideos { defaults.set(id(main), forKey: "letzte.\(mode.rawValue)") }
+        if Settings.rememberChoice { defaults.set(id(main), forKey: "letzte.\(mode.rawValue)") }
         if size?.isEnabled == true { Self.lastSize[mode.rawValue] = id(size) }
         let a = action()
         if !adopted { fadeOut() }
