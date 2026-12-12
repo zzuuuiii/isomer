@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collects the Corresponding Source of all bundled Homebrew packages (GPL/AGPL obligation).
 Run right after build.sh, with the same Homebrew state:
-  python3 source-archive.py ~/Library/Caches/Isomer.noindex/Isomer.app
+  python3 scripts/source-archive.py ~/Library/Caches/Isomer.noindex/Isomer.app
 Creates Isomer-Source.zip next to the app (or in the folder given as second argument): the upstream source archive of every bundled version
 plus the Homebrew formula used to build it (build flags and patches). Upload it to the release."""
 import os, re, shutil, subprocess, sys, time, urllib.request

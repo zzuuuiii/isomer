@@ -43,7 +43,7 @@ else
   cp App/Icon/Assets.car "App/Icon/$NAME.icns" "$APP/Contents/Resources/"
 fi
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string $NAME" -c "Add :CFBundleIconName string $NAME" "$APP/Contents/Info.plist" >/dev/null
-python3 bundle-helpers.py "$APP"
+python3 scripts/bundle-helpers.py "$APP"
 # `isomer` for the command line (scripts, AI agents): link it into a folder on the PATH
 cp App/isomer "$APP/Contents/Resources/isomer" && chmod +x "$APP/Contents/Resources/isomer"
 codesign -f -s - "$APP"

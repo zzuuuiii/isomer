@@ -138,7 +138,7 @@ jobs:
         if: steps.plan.outputs.go == 'true'
         run: |
           set -euo pipefail
-          python3 source-archive.py "$BUILD_DIR/Isomer.app" "$RUNNER_TEMP"
+          python3 scripts/source-archive.py "$BUILD_DIR/Isomer.app" "$RUNNER_TEMP"
           want=$(wc -l < Converters.txt | tr -d ' ')
           have=$(unzip -Z1 "$RUNNER_TEMP/Isomer-Source.zip" | awk -F/ 'NF>=2 && $2!="" {print $2}' | sort -u | wc -l | tr -d ' ')
           echo "packages: $want, in archive: $have"
